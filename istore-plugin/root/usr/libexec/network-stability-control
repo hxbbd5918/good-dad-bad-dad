@@ -1,0 +1,318 @@
+#!/bin/sh
+# Fixed operations only, granted through LuCI write ACL, never a generic shell.
+. /usr/share/network-stability/common.sh
+. /usr/share/network-stability/logging.sh
+. /usr/share/libubox/jshn.sh
+umask 077
+mkdir -p "$NS_STATE"
+chmod 700 "$NS_STATE"
+if ! mkdir "$NS_STATE/control.lock" 2>/dev/null; then
+    lock_pid=$(cat "$NS_STATE/control.lock/pid" 2>/dev/null)
+    if ns_uint "$lock_pid" 1 4194304 && ! kill -0 "$lock_pid" 2>/dev/null; then
+        rm -f "$NS_STATE/control.lock/pid"
+        rmdir "$NS_STATE/control.lock" 2>/dev/null || exit 1
+        mkdir "$NS_STATE/control.lock" 2>/dev/null || exit 1
+    else
+        ns_error '另一个操作正在执行，请稍后再试。'; exit 1
+    fi
+fi
+printf '%s\n' "$$" > "$NS_STATE/control.lock/pid"
+stage=''; apply_backup=''
+ns_control_finish() {
+    local result=$?
+    [ "$result" = 0 ] || ns_log 错误 "管理操作失败：${1:-未知操作}，退出码 $result。请查看前面的详细错误。"
+    [ -z "$stage" ] || rm -rf "$stage"
+    [ -z "$apply_backup" ] || rm -rf "$apply_backup"
+    rm -f "$NS_STATE/control.lock/pid"; rmdir "$NS_STATE/control.lock"
+    exit "$result"
+}
+control_action=${1:-未知操作}
+trap 'ns_control_finish "$control_action"' EXIT
+trap 'exit 1' INT TERM
+
+ns_save() {
+    [ "${#1}" -le 16384 ] || { ns_error '配置内容过长。'; return 1; }
+    ns_load
+    local saved_autostart="$autostart"
+    json_load "$1" || { ns_error '配置格式无效。'; return 1; }
+    local key value type target keys expected_targets stored_targets target_count=0
+    for key in interface mode upload autostart duration schedule start_time end_time delay jitter loss delay_min delay_max jitter_min jitter_max loss_min loss_max period_min period_max normal_percent pass_ports; do
+        json_get_type type "$key"
+        case "$type" in string|int) json_get_var "$key" "$key";; *) ns_error "缺少配置项：$key"; return 1;; esac
+    done
+    for key in plan_type burst_level trigger_gap_min trigger_gap_max trigger_hold_min trigger_hold_max log_interval log_auto_clear log_clear_time mild_delay mild_jitter mild_loss medium_delay medium_jitter medium_loss severe_delay severe_jitter severe_loss; do
+        json_get_type type "$key"
+        case "$type" in
+            string|int) json_get_var "$key" "$key";;
+            '') ;; # Older pages preserve the already loaded defaults/settings.
+            *) ns_error "触发配置项格式无效：$key"; return 1;;
+        esac
+    done
+    json_get_type type weekly_slots
+    case "$type" in
+        array)
+            weekly_slots=''; json_select weekly_slots; json_get_keys keys
+            for key in $keys; do
+                json_get_type type "$key"; [ "$type" = string ] || { ns_error '每周时间段必须是字符串。'; return 1; }
+                json_get_var value "$key"
+                # Preserve exactly one row per array entry; whitespace cannot inject rows.
+                [ "${#value}" -gt 0 ] && [ "${#value}" -le 80 ] || { ns_error '每周时间段格式无效。'; return 1; }
+                case "$value" in *[[:space:]]*) ns_error '每周时间段不能包含空白字符。'; return 1;; esac
+                weekly_slots="${weekly_slots}${weekly_slots:+ }$value"
+            done
+            json_select ..;;
+        '') ;; # Preserve existing weekly rows when an older client saves.
+        *) ns_error '每周时间段列表格式无效。'; return 1;;
+    esac
+    # Start/stop own the persistent plan switch; saving edits must not rearm it.
+    autostart="$saved_autostart"
+    json_get_type type targets
+    [ "$type" = array ] || { ns_error '设备列表格式无效。'; return 1; }
+    targets=''
+    json_select targets; json_get_keys keys
+    for key in $keys; do
+        json_get_type type "$key"; [ "$type" = string ] || { ns_error '设备地址必须是字符串。'; return 1; }
+        json_get_var target "$key"
+        ns_ipv4 "$target" || ns_mac "$target" || { ns_error "设备地址无效：$target"; return 1; }
+        target=$(printf '%s' "$target" | tr 'A-F' 'a-f')
+        targets="${targets}${targets:+ }$target"
+        target_count=$((target_count + 1))
+    done
+    json_select ..
+    ns_validate || return 1
+    ns_log_cron_sync add || return 1
+    expected_targets="$targets"
+    # Persist exactly the validated values, including repaired inactive parameters.
+    json_init
+    ns_add_settings_json
+    stage=$(mktemp -d /tmp/ns-save.XXXXXX) || return 1
+    mkdir "$stage/delta"
+    touch "$stage/$NS_CONFIG"
+    # -P explicitly disables commit in UCI. -t selects an isolated save directory
+    # without suppressing the commit which materializes the staged configuration.
+    ns_put() { uci -c "$stage" -t "$stage/delta" "$@"; }
+    ns_put set "$NS_CONFIG.main=settings" || return 1
+    : > "$stage/expected-settings"
+    for key in interface mode plan_type burst_level upload autostart duration schedule start_time end_time delay jitter loss delay_min delay_max jitter_min jitter_max loss_min loss_max period_min period_max normal_percent pass_ports log_interval log_auto_clear log_clear_time mild_delay mild_jitter mild_loss medium_delay medium_jitter medium_loss severe_delay severe_jitter severe_loss trigger_gap_min trigger_gap_max trigger_hold_min trigger_hold_max; do
+        json_get_var value "$key"
+        ns_put set "$NS_CONFIG.main.$key=$value" || return 1
+        printf '%s %s\n' "$key" "$value" >> "$stage/expected-settings"
+    done
+    for value in $weekly_slots; do ns_put add_list "$NS_CONFIG.main.weekly_slots=$value" || return 1; done
+    printf '%s %s\n' weekly_slots "$weekly_slots" >> "$stage/expected-settings"
+    for target in $targets; do ns_put add_list "$NS_CONFIG.main.targets=$target" || return 1; done
+    ns_put commit "$NS_CONFIG" || return 1
+    [ -s "$stage/$NS_CONFIG" ] || { ns_error '设置保存失败：临时配置为空，未覆盖原设置。'; return 1; }
+    stored_targets=$(ns_put -q get "$NS_CONFIG.main.targets" 2>/dev/null) || stored_targets=''
+    [ "$stored_targets" = "$expected_targets" ] || { ns_error '设置保存失败：设备列表写入校验不一致，未覆盖原设置。'; return 1; }
+    [ ! -f "/etc/config/$NS_CONFIG" ] || cp -p "/etc/config/$NS_CONFIG" "$stage/previous-config" || return 1
+    cp "$stage/$NS_CONFIG" "/etc/config/.network_stability.$$" || return 1
+    chmod 600 "/etc/config/.network_stability.$$" || return 1
+    mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG" || return 1
+    ns_load
+    local mismatch=0 expected stored
+    while read -r key expected; do
+        stored=$(uci -q get "$NS_CONFIG.main.$key") || stored=''
+        [ "$stored" = "$expected" ] || mismatch=1
+    done < "$stage/expected-settings"
+    if [ "$targets" != "$expected_targets" ] || [ "$mismatch" = 1 ]; then
+        if [ -f "$stage/previous-config" ]; then
+            cp -p "$stage/previous-config" "/etc/config/.network_stability.$$"
+            mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG"
+        else rm -f "/etc/config/$NS_CONFIG"; fi
+        ns_error '设置保存失败：重新读取设置不一致，已恢复原设置。'; return 1
+    fi
+    ns_log 信息 "设置已保存并读回校验：$target_count 台设备，接口 $interface，模式 $mode，上传 $upload，限时 $duration 分钟。"
+    printf '%s\n' "全部设置已保存：$target_count 台设备、时间表、强度模板及日志设置。计划启停状态未改变；运行中新方案需点击“更新运行计划”，暂停时需点击“启用计划”。日志设置直接生效。"
+}
+ns_plan_flag() {
+    uci set "$NS_CONFIG.main.autostart=$1" && uci commit "$NS_CONFIG" || { ns_error '测试计划状态保存失败，请检查日志。'; return 1; }
+}
+ns_apply_restore_config() {
+    cp -p "$apply_backup/config" "/etc/config/.network_stability.$$" &&
+        mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG"
+}
+ns_apply() {
+    [ "${#1}" -le 16384 ] || { ns_error '配置内容过长。'; return 1; }
+    json_load "$1" || { ns_error '配置格式无效。'; return 1; }
+    local desired type payload="$1" was_running=0 pid fingerprint live_fingerprint='' restored=1
+    json_get_type type autostart
+    case "$type" in string|int) json_get_var desired autostart;; *) ns_error '缺少计划总开关。'; return 1;; esac
+    case "$desired" in 0|1) ;; *) ns_error '计划总开关无效。'; return 1;; esac
+    apply_backup=$(mktemp -d /tmp/ns-apply.XXXXXX) || return 1
+    cp -p "/etc/config/$NS_CONFIG" "$apply_backup/config" || return 1
+    pid=$(cat "$NS_STATE/worker.pid" 2>/dev/null)
+    if ns_alive "$pid"; then
+        was_running=1
+        if [ -f "$NS_STATE/status.json" ]; then
+            json_load "$(cat "$NS_STATE/status.json")"
+            json_get_var live_fingerprint config_fingerprint ''
+        fi
+    fi
+    ns_save "$payload" > "$apply_backup/save-output" || return 1
+    if [ "$desired" = 1 ]; then
+        if ! /usr/share/network-stability/engine.sh check > "$apply_backup/check" 2>&1; then
+            ns_apply_restore_config || { ns_error '环境检查失败且恢复设置失败，请检查日志。'; return 1; }
+            cat "$apply_backup/check" >&2
+            ns_log 错误 '应用已取消，已恢复原设置，原计划未被停止。'
+            ns_error '环境检查未通过，已恢复原设置，原计划保持原状态。'; return 1
+        fi
+        ns_load; fingerprint=$(ns_config_fingerprint)
+        if [ "$was_running" = 1 ] && [ "$fingerprint" = "$live_fingerprint" ]; then
+            ns_plan_flag 1 || { ns_apply_restore_config; return 1; }
+            printf '%s\n' '全部设置已保存并应用。测试方案未改变，原计划继续运行。'; return 0
+        fi
+        local service_action=start
+        [ "$was_running" = 0 ] || service_action=restart
+        if ns_plan_flag 1 && /etc/init.d/network-stability "$service_action"; then
+            local attempts=0
+            while [ "$attempts" -lt 5 ]; do
+                pid=$(cat "$NS_STATE/worker.pid" 2>/dev/null)
+                if ns_alive "$pid"; then
+                    ns_log 信息 '全部设置已应用，自动计划已启用；仅在匹配时段内作用于网络。'
+                    printf '%s\n' '全部设置已保存并应用，自动计划已启用。时间段内执行，时间段外保持正常。'; return 0
+                fi
+                attempts=$((attempts + 1)); sleep 1
+            done
+        fi
+    else
+        local stopped=0
+        if [ "$was_running" = 1 ]; then /etc/init.d/network-stability stop && stopped=1
+        else /usr/share/network-stability/engine.sh recover && stopped=1; fi
+        if [ "$stopped" = 1 ] && /usr/share/network-stability/engine.sh recover && ns_plan_flag 0; then
+            rm -f "$NS_STATE/status.json"
+            ns_log 信息 '全部设置已应用，自动计划已关闭并恢复网络。'
+            printf '%s\n' '全部设置已保存并应用，自动计划已关闭，网络已恢复。'; return 0
+        fi
+    fi
+    ns_apply_restore_config || restored=0
+    if [ "$restored" = 1 ]; then
+        if [ "$was_running" = 1 ]; then /etc/init.d/network-stability restart || restored=0
+        else /etc/init.d/network-stability stop || restored=0; fi
+    fi
+    if [ "$restored" = 1 ]; then ns_error '应用失败，已恢复原设置和原计划状态。'
+    else ns_error '应用失败，恢复未完全成功，请查看日志并点击立即暂停并恢复。'; fi
+    return 1
+}
+ns_save_logs() {
+    [ "${#1}" -le 1024 ] || { ns_error '日志配置内容过长。'; return 1; }
+    ns_load
+    json_load "$1" || { ns_error '日志配置格式无效。'; return 1; }
+    local key type expected stored
+    for key in log_interval log_auto_clear log_clear_time; do
+        json_get_type type "$key"
+        case "$type" in string|int) json_get_var "$key" "$key";; *) ns_error "缺少日志配置项：$key"; return 1;; esac
+    done
+    ns_validate_log_settings || return 1
+    expected="$log_interval $log_auto_clear $log_clear_time"
+    ns_log_cron_sync add || return 1
+    stage=$(mktemp -d /tmp/ns-save.XXXXXX) || return 1
+    mkdir "$stage/delta" || return 1
+    cp -p "/etc/config/$NS_CONFIG" "$stage/$NS_CONFIG" || return 1
+    cp -p "/etc/config/$NS_CONFIG" "$stage/previous-config" || return 1
+    ns_put() { uci -c "$stage" -t "$stage/delta" "$@"; }
+    ns_put set "$NS_CONFIG.main.log_interval=$log_interval" &&
+    ns_put set "$NS_CONFIG.main.log_auto_clear=$log_auto_clear" &&
+    ns_put set "$NS_CONFIG.main.log_clear_time=$log_clear_time" && ns_put commit "$NS_CONFIG" || return 1
+    [ -s "$stage/$NS_CONFIG" ] || { ns_error '日志设置保存失败：配置为空。'; return 1; }
+    cp "$stage/$NS_CONFIG" "/etc/config/.network_stability.$$" && chmod 600 "/etc/config/.network_stability.$$" &&
+    mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG" || return 1
+    ns_load
+    stored="$log_interval $log_auto_clear $log_clear_time"
+    if [ "$stored" != "$expected" ]; then
+        cp -p "$stage/previous-config" "/etc/config/.network_stability.$$" && mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG"
+        ns_error '日志设置读回不一致，已恢复原配置。'; return 1
+    fi
+    ns_log 信息 "日志设置已保存：每 $log_interval 分钟记录摘要，每日自动清空 $log_auto_clear，时间 $log_clear_time。"
+    printf '%s\n' '日志设置已保存，无需停止测试。'
+}
+ns_save_presets() {
+    [ "${#1}" -le 2048 ] || { ns_error '模板配置内容过长。'; return 1; }
+    ns_load
+    json_load "$1" || { ns_error '模板配置格式无效。'; return 1; }
+    local keys='mild_delay mild_jitter mild_loss medium_delay medium_jitter medium_loss severe_delay severe_jitter severe_loss' key type value expected stored
+    for key in $keys; do
+        json_get_type type "$key"
+        case "$type" in string|int) json_get_var "$key" "$key";; *) ns_error "缺少模板配置项：$key"; return 1;; esac
+    done
+    ns_validate_presets || return 1
+    json_init; ns_add_settings_json
+    stage=$(mktemp -d /tmp/ns-save.XXXXXX) || return 1
+    mkdir "$stage/delta" || return 1
+    cp -p "/etc/config/$NS_CONFIG" "$stage/$NS_CONFIG" && cp -p "/etc/config/$NS_CONFIG" "$stage/previous-config" || return 1
+    ns_put() { uci -c "$stage" -t "$stage/delta" "$@"; }
+    : > "$stage/expected-presets"
+    for key in $keys; do
+        json_get_var value "$key"
+        ns_put set "$NS_CONFIG.main.$key=$value" || return 1
+        printf '%s %s\n' "$key" "$value" >> "$stage/expected-presets"
+    done
+    ns_put commit "$NS_CONFIG" || return 1
+    [ -s "$stage/$NS_CONFIG" ] || { ns_error '模板保存失败：临时配置为空。'; return 1; }
+    cp "$stage/$NS_CONFIG" "/etc/config/.network_stability.$$" && chmod 600 "/etc/config/.network_stability.$$" &&
+        mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG" || return 1
+    while read -r key expected; do
+        stored=$(uci -q get "$NS_CONFIG.main.$key") || stored=''
+        if [ "$stored" != "$expected" ]; then
+            cp -p "$stage/previous-config" "/etc/config/.network_stability.$$" && mv "/etc/config/.network_stability.$$" "/etc/config/$NS_CONFIG"
+            ns_error '模板读回校验失败，已恢复原设置。'; return 1
+        fi
+    done < "$stage/expected-presets"
+    ns_log 信息 "强度模板已保存：轻微 $mild_delay/$mild_jitter/$mild_loss，明显 $medium_delay/$medium_jitter/$medium_loss，较强 $severe_delay/$severe_jitter/$severe_loss（延迟毫秒/抖动毫秒/丢包%）。"
+    printf '%s\n' '模板已保存。重新点击开始测试，使用新的模板。'
+}
+case "${1:-}" in
+    apply) ns_apply "${2:-}";;
+    save) ns_save "${2:-}";;
+    save_logs) ns_save_logs "${2:-}";;
+    save_presets) ns_save_presets "${2:-}";;
+    start|restart)
+        ns_log 信息 '收到启用或更新计划请求，仅使用已保存设置，正在检查运行环境。'
+        # Repair positively identified orphan rules before preflight rejects them.
+        if [ -z "$(ns_worker_pids)" ]; then /usr/share/network-stability/engine.sh recover || exit 1; fi
+        /usr/share/network-stability/engine.sh check || exit 1
+        ns_load; previous_flag="$autostart"
+        old_pid=$(ns_worker_pids | head -n 1)
+        service_action=start
+        if ns_alive "$old_pid"; then
+            if [ "${1:-}" = start ] && [ -f "$NS_STATE/status.json" ]; then
+                fingerprint=$(ns_config_fingerprint)
+                json_load "$(cat "$NS_STATE/status.json")"; json_get_var live_fingerprint config_fingerprint ''
+                if [ "$fingerprint" = "$live_fingerprint" ]; then
+                    ns_plan_flag 1 || exit 1
+                    printf '%s\n' '计划已启用，当前使用已保存的方案，无需重新启动。'; exit 0
+                fi
+            fi
+            service_action=restart
+        fi
+        ns_plan_flag 1 || exit 1
+        if ! /etc/init.d/network-stability "$service_action"; then
+            ns_plan_flag "$previous_flag"
+            ns_error '计划启动失败，已保存设置仍保留，请查看日志与当前状态。'; exit 1
+        fi
+        attempts=0
+        while [ "$attempts" -lt 5 ]; do
+            pid=$(cat "$NS_STATE/worker.pid" 2>/dev/null)
+            if ns_alive "$pid"; then
+                printf '%s\n' '计划已启用，使用已保存设置：时间段内执行，时间段外等待。'; exit 0
+            fi
+            attempts=$((attempts + 1)); sleep 1
+        done
+        ns_plan_flag "$previous_flag"
+        ns_error '未检测到计划进程，请查看日志。已保存设置仍保留。'; exit 1;;
+    stop)
+        ns_log 信息 '收到手动停止请求。'
+        flag_result=0; ns_plan_flag 0 || flag_result=1
+        /etc/init.d/network-stability stop || exit 1
+        # rc.common/procd may return success after a failed stop_service hook.
+        # Verify independently before clearing errors or claiming restoration.
+        /usr/share/network-stability/engine.sh recover || exit 1
+        [ "$flag_result" = 0 ] || { ns_error '当前测试已停止，但计划开关未保存成功，请检查日志。'; exit 1; }
+        rm -f "$NS_STATE/status.json"
+        ns_log 信息 '手动停止完成，测试规则已恢复。'
+        printf '%s\n' '计划已暂停并恢复网络。设置仍保留，点击“启用计划”才会继续。';;
+    check) /usr/share/network-stability/engine.sh check && printf '%s\n' '环境检查通过。';;
+    clear_logs) ns_clear_logs && printf '%s\n' '日志已清空。';;
+    uninstall) ns_log 信息 '收到插件卸载请求。'; /usr/libexec/network-stability-uninstall;;
+    *) ns_error '无效操作。'; exit 1;;
+esac

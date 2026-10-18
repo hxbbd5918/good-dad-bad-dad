@@ -1,0 +1,4 @@
+#!/bin/sh
+# Read only; deliberately ignore all arguments.
+. /usr/share/network-stability/common.sh
+ns_read_logs

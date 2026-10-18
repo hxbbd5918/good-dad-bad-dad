@@ -1,0 +1,9 @@
+{
+  "name": "好爸爸坏爸爸",
+  "version": "1.3.2",
+  "format": "iStore .run",
+  "target": "iStoreOS/OpenWrt (auto-detect APK/OPKG)",
+  "architecture": "shell/js, no native binary",
+  "bytes": 47244,
+  "sha256": "afacb4bec7bb014af28e8db7f26eef2ee979be1abc682fd68f59c8e761131eb2"
+}

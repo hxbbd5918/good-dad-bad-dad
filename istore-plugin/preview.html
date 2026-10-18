@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>好爸爸坏爸爸 · 中文界面预览</title>
+<style>
+body{margin:0;background:#f4f6fa;color:#182230;font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif}header{padding:18px 32px;background:#fff;border-bottom:1px solid #e1e6ef}header span{color:#697586;margin-left:20px;font-size:13px}main{margin:24px auto;padding:0 24px;max-width:1370px}h2{font-size:25px}h3{font-size:17px}input,select,textarea{border:1px solid #cad2df;border-radius:5px;padding:7px 10px;font:inherit;color:inherit;background:#fff}small{font-size:12px}.cbi-button{border:1px solid #c9d2e0;border-radius:5px;background:#fff;padding:9px 16px;cursor:pointer;font:inherit}.cbi-button:disabled{opacity:.5;cursor:default}.cbi-button-negative{color:#b42318}.right{text-align:right}#modal{position:fixed;inset:0;background:#0005;display:grid;place-items:center;z-index:10}#modal>div{background:white;padding:24px;max-width:500px;border-radius:8px}@media(max-width:480px){main{padding:0 14px;margin:16px auto}header{padding:14px}header span{display:block;margin:4px 0 0;font-size:11px}}
+</style>
+<header><strong>服务 › 好爸爸坏爸爸</strong><span>本地界面预览 · 使用模拟数据，不连接或修改路由器</span></header>
+<main id="app"></main>
+<script>
+function E(tag, attrs, children) {
+    var element = document.createElement(tag);
+    Object.keys(attrs || {}).forEach(function(key) {
+        if (attrs[key] == null) return;
+        if (typeof attrs[key] === 'function') element.addEventListener(key, attrs[key]);
+        else element.setAttribute(key, attrs[key]);
+    });
+    function add(item) { if (Array.isArray(item)) item.forEach(add); else if (item != null) element.append(item instanceof Node ? item : document.createTextNode(String(item))); }
+    add(children);
+    return element;
+}
+var sample = {
+    version:'1.3.2',running:false,applied:false,phase:'stopped',delay:0,jitter:0,loss:0,remaining:0,
+    down_packets:0,down_drops:0,up_packets:0,up_drops:0,
+    interfaces:['br-lan','br-guest'], settings:{targets:[]},
+    devices:[{name:'测试手机',mac:'aa:bb:cc:dd:ee:02',ip:'192.168.1.100',interface:'br-lan',presence:'reachable'},{name:'测试电脑',mac:'aa:bb:cc:dd:ee:04',ip:'192.168.1.101',interface:'br-lan',presence:'lease'}]
+};
+var fs = {exec: function(path,args) {
+    if (path.endsWith('status')) {
+        var clock=new Date(), stamp=clock.toLocaleString('sv-SE'), now=stamp.slice(11,16);
+        sample.router_time=stamp;
+        if(sample.running){
+            var plan=Object.assign({},sample.plan||sample.settings), begin=plan.start_time, end=plan.end_time;
+            sample.applied=begin<end?now>=begin&&now<end:now>=begin||now<end;
+            if(plan.plan_type==='weekly'){
+                sample.applied=false;
+                var day=clock.getDay()||7, minute=clock.getHours()*60+clock.getMinutes(), found='';
+                (plan.weekly_slots||[]).some(function(slot,index){
+                    var p=slot.split('|'), s=+p[1].slice(0,2)*60+ +p[1].slice(3), e=+p[2].slice(0,2)*60+ +p[2].slice(3);
+                    return p[0].split('').some(function(d){
+                        var elapsed=(day- +d)*1440+minute-s;if(elapsed<0)elapsed+=10080;
+                        var span=e-s;if(span<0)span+=1440;
+                        if(elapsed>=span)return false;
+                        found=index+':'+d;sample.applied=true;
+                        plan.start_time=p[1];plan.end_time=p[2];plan.burst_level=p[3];plan.mode=p[4]==='intermittent'?'burst':p[3];plan.slot_days=p[0];plan.slot_id=found;
+                        return true;
+                    });
+                });
+                if(sample.activeSlot!==found){sample.activeSlot=found;sample.started=Date.now();}
+            }
+            sample.session=plan;
+            sample.next_slot={};
+            if(!sample.applied&&plan.plan_type==='weekly'){
+                var best=604801;
+                (plan.weekly_slots||[]).forEach(function(slot){var p=slot.split('|');p[0].split('').forEach(function(d){var delta=((+d-day)*86400+ +p[1].slice(0,2)*3600+ +p[1].slice(3)*60-clock.getHours()*3600-clock.getMinutes()*60-clock.getSeconds()+604800)%604800;if(delta<best){best=delta;sample.next_slot={weekday:+d,start:p[1],level:p[3],style:p[4],after_seconds:delta};}});});
+            }
+            sample.phase=sample.applied?'active':'waiting';
+            sample.change_remaining=0;
+            var grade=plan.mode==='burst'?(plan.burst_level||'mild'):plan.mode;
+            if(sample.applied&&plan.mode==='burst'){
+                var gap=+(plan.trigger_gap_min||30), hold=+(plan.trigger_hold_min||10);
+                var elapsed=Math.floor((Date.now()-sample.started)/(1000))%(gap+hold);
+                sample.phase=elapsed<gap?'normal':'active';
+                sample.change_remaining=elapsed<gap?gap-elapsed:gap+hold-elapsed;
+            }
+            sample.level=sample.phase==='active'?grade:'';
+            var factory={mild:[30,15,1],medium:[90,45,3],severe:[150,60,9]};
+            ['delay','jitter','loss'].forEach(function(key,index){
+                sample[key]=sample.phase==='active'?+(plan[grade+'_'+key]??(factory[grade]||factory.mild)[index]):0;
+            });
+            sample.traffic_available=sample.applied;
+            sample.traffic=(plan.targets||[]).map(function(target){return {target:target,down:0,up:0};});
+        }
+        return Promise.resolve({code:0,stdout:JSON.stringify(sample)});
+    }
+    if (path.endsWith('logs')) return Promise.resolve({code:0,stdout:'2026-10-12 10:00:00 [信息] 中文日志预览：设置已保存。\n2026-10-12 10:00:01 [信息] 运行环境检查通过。'});
+    var a=args[0];
+    if(a==='save'){var flag=sample.settings.autostart||'0';Object.assign(sample.settings,JSON.parse(args[1]));sample.settings.autostart=flag;sample.pending_changes=sample.running&&JSON.stringify(sample.plan)!==JSON.stringify(sample.settings);}
+
+
+    if(a==='start'){sample.pending_changes=false;sample.plan=Object.assign({},sample.settings);sample.session=Object.assign({},sample.plan);sample.activeSlot='';sample.started=Date.now();sample.settings.autostart='1';Object.assign(sample,{running:true,applied:false,phase:'waiting',delay:0,jitter:0,loss:0,remaining:0});}
+    if(a==='stop'){sample.settings.autostart='0';Object.assign(sample,{running:false,applied:false,phase:'stopped',remaining:0});}
+    return Promise.resolve({code:0,stdout:a==='check'?'环境检查通过（预览模拟）。':'操作完成（预览模拟）。'});
+}};
+var ui={showModal:function(title,children){var m=E('div',{id:'modal'},E('div',{},[E('h3',{},title),children]));document.body.append(m);},hideModal:function(){document.querySelector('#modal')?.remove();}};
+var poll={add:function(fn,seconds){setInterval(fn,seconds*1000);}};
+var view={extend:function(spec){return spec;}};
+fetch('root/www/luci-static/resources/view/network-stability/main.js').then(function(r){return r.text();}).then(function(source){
+    window.plugin=new Function('view','fs','ui','poll','E','L',source)(view,fs,ui,poll,E,{hasViewPermission:function(){return true;}});
+    return plugin.load();
+}).then(function(data){document.querySelector('#app').append(plugin.render(data));});
+</script>
+</html>

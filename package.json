@@ -1,0 +1,12 @@
+{
+  "name": "good-dad-bad-dad",
+  "version": "1.3.2",
+  "private": true,
+  "description": "好爸爸坏爸爸 — iStoreOS / OpenWrt 每周网络计划插件",
+  "scripts": {
+    "build": "python istore-plugin/build.py",
+    "test": "python istore-plugin/tests/test_plugin.py && python istore-plugin/tests/test_installer.py",
+    "test:ui": "node istore-plugin/tests/test_ui.cjs"
+  },
+  "devDependencies": { "playwright": "1.62.1" }
+}

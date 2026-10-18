@@ -1,0 +1,48 @@
+{
+  "checked_at": "2026-10-12",
+  "firmware": "25.12.5",
+  "architecture": "x86_64",
+  "kernel": "6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95",
+  "packages": {
+    "luci-base": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/luci/",
+      "filename": "luci-base-26.283.50138~350fc91.apk"
+    },
+    "rpcd-mod-file": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/base/",
+      "filename": "rpcd-mod-file-2026.10.04~d99f703e-r1.apk"
+    },
+    "jshn": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/base/",
+      "filename": "jshn-2026.06.19~7dd12784-r1.apk"
+    },
+    "ip-full": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/base/",
+      "filename": "ip-full-6.18.0-r2.apk"
+    },
+    "tc-full": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/packages/x86_64/base/",
+      "filename": "tc-full-6.18.0-r2.apk"
+    },
+    "kmod-sched-core": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/kmods/6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95/",
+      "filename": "kmod-sched-core-6.12.94-r1.apk"
+    },
+    "kmod-sched-prio": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/kmods/6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95/",
+      "filename": "kmod-sched-prio-6.12.94-r1.apk"
+    },
+    "kmod-netem": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/kmods/6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95/",
+      "filename": "kmod-netem-6.12.94-r1.apk"
+    },
+    "kmod-sched-flower": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/kmods/6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95/",
+      "filename": "kmod-sched-flower-6.12.94-r1.apk"
+    },
+    "kmod-ifb": {
+      "repository": "https://downloads.openwrt.org/releases/25.12.5/targets/x86/64/kmods/6.12.94-1-a7bc15f451f9652701ba04af9cfb0b95/",
+      "filename": "kmod-ifb-6.12.94-r1.apk"
+    }
+  }
+}

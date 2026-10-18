@@ -1,0 +1,8 @@
+{
+  "admin/services/network-stability": {
+    "title": "好爸爸坏爸爸",
+    "order": 80,
+    "action": { "type": "view", "path": "network-stability/main" },
+    "depends": { "acl": [ "luci-app-network-stability" ] }
+  }
+}

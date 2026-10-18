@@ -1,0 +1,13 @@
+{
+  "luci-app-network-stability": {
+    "description": "好爸爸坏爸爸的配置和控制权限",
+    "read": {
+      "ubus": { "file": [ "exec" ] },
+      "file": { "/usr/libexec/network-stability-status": [ "exec" ], "/usr/libexec/network-stability-logs": [ "exec" ] }
+    },
+    "write": {
+      "ubus": { "file": [ "exec" ] },
+      "file": { "/usr/libexec/network-stability-control": [ "exec" ] }
+    }
+  }
+}

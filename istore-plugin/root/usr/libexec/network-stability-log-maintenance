@@ -1,0 +1,5 @@
+#!/bin/sh
+# Internal root cron entry. All supplied arguments are ignored.
+. /usr/share/network-stability/common.sh
+. /usr/share/network-stability/logging.sh
+ns_log_maintenance

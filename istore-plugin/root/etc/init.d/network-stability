@@ -1,0 +1,39 @@
+#!/bin/sh /etc/rc.common
+USE_PROCD=1
+START=95
+STOP=10
+
+boot() {
+    . /usr/share/network-stability/common.sh
+    . /usr/share/network-stability/logging.sh
+    ns_log_cron_sync add || ns_log 错误 '开机配置日志定时任务失败，请检查 cron。'
+    [ "$(uci -q get network_stability.main.autostart)" = 1 ] && start
+    return 0
+}
+start_service() {
+    procd_open_instance
+    procd_set_param command /usr/share/network-stability/engine.sh worker
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_set_param term_timeout 10
+    # No respawn: timer expiry and failed checks must restore, not restart.
+    procd_close_instance
+}
+stop_service() {
+    . /usr/share/network-stability/common.sh
+    local pid count=0 pids
+    pids=$(ns_worker_pids)
+    for pid in $pids; do kill -TERM "$pid" 2>/dev/null || :; done
+    for pid in $pids; do
+        count=0
+        while ns_alive "$pid"; do
+            count=$((count + 1)); [ "$count" -lt 10 ] || { ns_error '测试进程未退出，未清理运行中的队列。'; return 1; }
+            sleep 1
+        done
+    done
+    /usr/share/network-stability/engine.sh recover
+}
+reload_service() {
+    [ -f /tmp/network-stability/worker.pid ] && restart
+    return 0
+}

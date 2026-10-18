@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" = 0 ] || { echo '需要管理员权限。' >&2; exit 1; }
+[ -f /usr/share/network-stability/version ] || { echo '未找到本插件的安装记录。' >&2; exit 1; }
+/etc/init.d/network-stability stop
+/usr/share/network-stability/engine.sh recover
+/etc/init.d/network-stability disable
+. /usr/share/network-stability/common.sh
+. /usr/share/network-stability/logging.sh
+ns_log_cron_sync remove
+# Fixed ownership list; keep user configuration and shared kernel dependencies.
+for file in \
+    /etc/init.d/network-stability \
+    /usr/libexec/network-stability-status \
+    /usr/libexec/network-stability-logs \
+    /usr/libexec/network-stability-control \
+    /usr/libexec/network-stability-log-maintenance \
+    /usr/libexec/network-stability-uninstall \
+    /usr/share/network-stability/common.sh \
+    /usr/share/network-stability/logging.sh \
+    /usr/share/network-stability/devices.sh \
+    /usr/share/network-stability/engine.sh \
+    /usr/share/network-stability/version \
+    /usr/share/network-stability/manifest.sha256 \
+    /usr/share/luci/menu.d/luci-app-network-stability.json \
+    /usr/share/rpcd/acl.d/luci-app-network-stability.json \
+    /www/luci-static/resources/view/network-stability/main.js \
+    /lib/upgrade/keep.d/network-stability; do
+    rm -f "$file"
+done
+rm -f /tmp/luci-indexcache
+for file in /tmp/luci-modulecache/*; do [ ! -f "$file" ] || rm -f "$file"; done
+echo '好爸爸坏爸爸已卸载。设置和共享依赖已保留。刷新管理页面即可。'
+# Let the current RPC response complete before refreshing access-control entries.
+(sleep 2; /etc/init.d/rpcd restart >/dev/null 2>&1) </dev/null >/dev/null 2>&1 &

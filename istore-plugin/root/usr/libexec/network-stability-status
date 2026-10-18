@@ -1,0 +1,138 @@
+#!/bin/sh
+# Read-only entry point. All arguments are deliberately ignored.
+. /usr/share/network-stability/common.sh
+. /usr/share/network-stability/devices.sh
+. /usr/share/libubox/jshn.sh
+ns_load
+
+running=0; applied=0; phase=stopped; error=''; current_delay=0; current_jitter=0; current_loss=0; remaining=0; current_level=''; change_remaining=0; residual_rules=0
+session_mode="$mode"; session_start="$start_time"; session_end="$end_time"
+session_targets="$targets"; session_upload="$upload"; session_burst_level="$burst_level"
+session_plan_type="$plan_type"; session_slot_id=''; session_slot_days=''
+session_slots="$weekly_slots"; live_fingerprint=''; pending_changes=0
+if [ -f "$NS_STATE/status.json" ]; then
+    json_load "$(cat "$NS_STATE/status.json")"
+    json_get_var pid pid
+    json_get_var error error
+    if ns_alive "$pid" && [ "$(cat "$NS_STATE/worker.pid" 2>/dev/null)" = "$pid" ]; then
+        running=1
+        json_get_var live_fingerprint config_fingerprint ''
+        json_get_var session_mode mode "$mode"
+        json_get_var session_plan_type plan_type daily
+        json_get_var session_slot_id slot_id ''
+        json_get_var session_slot_days slot_days ''
+        json_get_values session_slots weekly_slots
+        json_get_var session_burst_level burst_level mild
+        json_get_var session_start start_time "$start_time"
+        json_get_var session_end end_time "$end_time"
+        json_get_values session_targets targets
+        json_get_var session_upload upload "$upload"
+        json_get_var applied applied
+        json_get_var phase phase
+        json_get_var current_delay delay
+        json_get_var current_jitter jitter
+        json_get_var current_loss loss
+        json_get_var remaining remaining
+        json_get_var current_level level ''
+        json_get_var change_remaining change_remaining 0
+        json_get_var updated updated
+        [ -z "$updated" ] || remaining=$((remaining - $(ns_uptime) + updated))
+        [ "$remaining" -ge 0 ] || remaining=0
+        [ -z "$updated" ] || change_remaining=$((change_remaining - $(ns_uptime) + updated))
+        [ "$change_remaining" -ge 0 ] || change_remaining=0
+    fi
+fi
+if [ "$running" = 1 ] && [ "$live_fingerprint" != "$(ns_config_fingerprint)" ]; then pending_changes=1; fi
+if [ "$running" = 0 ] && tc qdisc show dev "$interface" 2>/dev/null | grep -q "^qdisc prio $NS_ROOT "; then residual_rules=1; fi
+down_bytes=0; down_packets=0; down_drops=0; up_bytes=0; up_packets=0; up_drops=0
+traffic_available=0; traffic_rows=''
+if [ "$applied" = 1 ]; then
+    owned=$(cat "$NS_STATE/owner" 2>/dev/null)
+    if [ -n "$owned" ]; then
+        counts=$(ns_counters "$owned") && traffic_available=1
+        set -- $counts; down_bytes=${1:-0}; down_packets=${2:-0}; down_drops=${3:-0}
+        set -- $(ns_counters "$NS_IFB"); up_bytes=${1:-0}; up_packets=${2:-0}; up_drops=${3:-0}
+        traffic_rows=$(ns_target_counters "$owned" "$session_upload") || traffic_available=0
+    fi
+fi
+json_init
+json_add_string version "$(cat /usr/share/network-stability/version 2>/dev/null)"
+json_add_string router_time "$(date '+%Y-%m-%d %H:%M:%S')"
+json_add_string log_cleared "$(cat "$NS_STATE/log-clear-id" 2>/dev/null)"
+json_add_object session
+json_add_string mode "$session_mode"
+json_add_string plan_type "$session_plan_type"
+json_add_string slot_id "$session_slot_id"
+json_add_string slot_days "$session_slot_days"
+json_add_string burst_level "$session_burst_level"
+json_add_string start_time "$session_start"
+json_add_string end_time "$session_end"
+json_add_string id "${pid:-0}"
+json_add_boolean upload "$session_upload"
+json_close_object
+json_add_object next_slot
+if [ "$running" = 1 ] && [ "$phase" = waiting ] && [ "$session_plan_type" = weekly ]; then
+    next=$(ns_next_slot "$session_slots")
+    if [ -n "$next" ]; then
+        set -- $next
+        json_add_int weekday "$1"; json_add_string start "$2"
+        json_add_string level "$3"; json_add_string style "$4"; json_add_int after_seconds "$5"
+    fi
+fi
+json_close_object
+json_add_boolean running "$running"
+json_add_boolean residual_rules "$residual_rules"
+json_add_boolean pending_changes "$pending_changes"
+json_add_boolean applied "$applied"
+json_add_string phase "$phase"
+json_add_string level "$current_level"
+json_add_int change_remaining "$change_remaining"
+json_add_string error "$error"
+json_add_int delay "$current_delay"
+json_add_int jitter "$current_jitter"
+json_add_int loss "$current_loss"
+json_add_int remaining "$remaining"
+json_add_int down_packets "$down_packets"
+json_add_int down_drops "$down_drops"
+json_add_int up_packets "$up_packets"
+json_add_int up_drops "$up_drops"
+json_add_boolean traffic_available "$traffic_available"
+json_add_array traffic
+for target in $session_targets; do
+    json_add_object ''
+    json_add_string target "$target"
+    counts=$(printf '%s\n' "$traffic_rows" | awk -v target="$target" '$2==target { if($1=="down") down=$3; if($1=="up") up=$3 } END {printf "%.0f %.0f\n",down,up}')
+    set -- $counts
+    json_add_int down "${1:-0}"
+    json_add_int up "${2:-0}"
+    json_close_object
+done
+json_close_array
+json_add_object settings
+ns_add_settings_json
+json_add_array targets
+for target in $targets; do json_add_string '' "$target"; done
+json_close_array
+json_close_object
+json_add_array interfaces
+for path in /sys/class/net/*/bridge; do
+    [ -d "$path" ] || continue
+    name=${path%/bridge}; name=${name##*/}; json_add_string '' "$name"
+done
+json_close_array
+json_add_array devices
+device_rows=$(ns_device_inventory)
+while IFS="$(printf '\t')" read -r mac ip hostname device_interface presence addresses; do
+        [ -n "$mac" ] || continue
+        json_add_object ''
+        json_add_string mac "$mac"; json_add_string ip "$ip"; json_add_string name "$hostname"
+        [ "$device_interface" != - ] || device_interface=''
+        json_add_string interface "$device_interface"
+        json_add_string presence "$presence"
+        json_add_string addresses "$addresses"
+        json_close_object
+done <<EOF
+$device_rows
+EOF
+json_close_array
+json_dump

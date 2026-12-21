@@ -49,4 +49,4 @@ istore-plugin/dist/     当前 .run 安装包、构建信息与 SHA256
 docs/                  界面截图和关键验证记录
 ```
 
-采用 [MIT 许可](istore-plugin/LICENSE)。测试夹具保留各自上游许可，不进入路由器安装包。
+[![declauded](https://raw.githubusercontent.com/delip/declauded/main/declauded.svg)](https://github.com/delip/declauded)

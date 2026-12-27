@@ -49,9 +49,4 @@ istore-plugin/dist/     当前 .run 安装包、构建信息与 SHA256
 docs/                  界面截图和关键验证记录
 ```
 
-tmp=$(mktemp -d) && {
-  curl -fsSL https://raw.githubusercontent.com/the-shop/mitnc/v1.1/LICENSE -o "$tmp/in" \
-    && awk -v n="YOUR NAME" '{if(!d && $0=="Copyright (c) 2026 The Shop"){$0="Copyright (c) 2026 " n; d=1} print}' "$tmp/in" > "$tmp/out" \
-    && (set -C; cat "$tmp/out" > LICENSE)
-  st=$?; rm -rf "$tmp"; (exit "$st")
-}
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](https://github.com/the-shop/mitnc/blob/v1.1/LICENSE)
